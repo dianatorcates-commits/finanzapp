@@ -418,6 +418,29 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             </div>
           )}
 
+          {/* All movements already loaded banner (Issue #75) */}
+          {rawImportedTxs.length > 0 &&
+            parsedPreview.length === 0 &&
+            omittedExactCount === rawImportedTxs.length && (
+              <div
+                role="status"
+                className="mt-4 bg-[#00FFCC]/10 border border-[#00FFCC]/35 text-[#E8E0F0] px-4 py-3.5 rounded-2xl flex items-start gap-3 animate-in fade-in duration-150"
+              >
+                <div className="p-2 rounded-xl bg-[#00FFCC]/15 border border-[#00FFCC]/30 text-[#00FFCC] shrink-0">
+                  <CheckCircle className="w-5 h-5" />
+                </div>
+                <div className="space-y-0.5 min-w-0">
+                  <p className="font-headline font-bold text-sm text-[#00FFCC]">
+                    Todos los movimientos se encuentran cargados
+                  </p>
+                  <p className="text-xs text-[#A098B0] leading-relaxed">
+                    Se analizaron <b className="font-mono text-white">{rawImportedTxs.length}</b> movimiento(s) y todos ya están registrados en{' '}
+                    <b className="text-white">{targetAccount?.name || 'esta cuenta'}</b>. No hay movimientos nuevos por importar.
+                  </p>
+                </div>
+              </div>
+            )}
+
           {/* Parsed Preview Table with Period & Date Edit */}
           {parsedPreview.length > 0 && (
             <div className="mt-4 pt-4 border-t border-[#302840] space-y-3">
