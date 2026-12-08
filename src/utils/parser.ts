@@ -248,7 +248,7 @@ export function findHeaderRowIndex(rows: any[][]): number {
     'monto', 'valor', 'cargo', 'abono', 'importe', 'amount', 'debito', 'credito'
   ];
 
-  for (let i = 0; i < Math.min(rows.length, 15); i++) {
+  for (let i = 0; i < Math.min(rows.length, 50); i++) {
     const row = rows[i];
     if (!Array.isArray(row)) continue;
     const rowText = row.map(cell => String(cell || '').toLowerCase()).join(' ');
@@ -327,33 +327,38 @@ export async function parseExcelFile(
       try {
         const data = new Uint8Array(e.target?.result as ArrayBuffer);
         const workbook = XLSX.read(data, { type: 'array', cellDates: true });
-        const firstSheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[firstSheetName];
-        
-        const rows = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1 });
-        if (!rows || rows.length === 0) {
-          resolve([]);
-          return;
+
+        for (const sheetName of workbook.SheetNames) {
+          const worksheet = workbook.Sheets[sheetName];
+          if (!worksheet) continue;
+
+          const rows = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1 });
+          if (!rows || rows.length === 0) continue;
+
+          const headerIdx = findHeaderRowIndex(rows);
+          const headerRow = (rows[headerIdx] || []).map((h) => String(h || '').trim());
+          const dataRows = rows.slice(headerIdx + 1);
+
+          const rawDataObjects = dataRows.map((row) => {
+            const obj: Record<string, any> = {};
+            headerRow.forEach((colName, colIdx) => {
+              if (colName) {
+                obj[colName] = row[colIdx];
+              } else {
+                obj[`Col_${colIdx}`] = row[colIdx];
+              }
+            });
+            return obj;
+          });
+
+          const transactions = mapRawRowsToTransactions(rawDataObjects, accountId, accountType, categoryMappings, autoRules);
+          if (transactions.length > 0) {
+            resolve(transactions);
+            return;
+          }
         }
 
-        const headerIdx = findHeaderRowIndex(rows);
-        const headerRow = (rows[headerIdx] || []).map((h) => String(h || '').trim());
-        const dataRows = rows.slice(headerIdx + 1);
-
-        const rawDataObjects = dataRows.map((row) => {
-          const obj: Record<string, any> = {};
-          headerRow.forEach((colName, colIdx) => {
-            if (colName) {
-              obj[colName] = row[colIdx];
-            } else {
-              obj[`Col_${colIdx}`] = row[colIdx];
-            }
-          });
-          return obj;
-        });
-
-        const transactions = mapRawRowsToTransactions(rawDataObjects, accountId, accountType, categoryMappings, autoRules);
-        resolve(transactions);
+        resolve([]);
       } catch (err) {
         reject(err);
       }

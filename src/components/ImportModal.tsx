@@ -52,6 +52,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [fileName, setFileName] = useState<string>('');
   const [fileError, setFileError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const [showFormatGuide, setShowFormatGuide] = useState<boolean>(false);
   const [bulkPeriodInput, setBulkPeriodInput] = useState<string>('');
 
@@ -59,8 +60,21 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const ALLOWED_IMPORT_EXTENSIONS = ['.csv', '.xlsx', '.xls', '.txt'];
 
   const targetAccount = accounts.find((a) => a.id === selectedAccountId);
+  const hasAccounts = accounts.length > 0 && Boolean(selectedAccountId && targetAccount);
 
   const processIncomingTransactions = (incoming: Transaction[], accountId: string, closingDay?: number) => {
+    setImportError(null);
+    if (incoming.length === 0) {
+      setRawImportedTxs([]);
+      setOmittedExactCount(0);
+      setParsedPreview([]);
+      setFileError(
+        'No se encontraron movimientos reconocibles. Verifica que el archivo o texto tenga Fecha, Descripción y Monto (revisa "Ver Formato Recomendado").'
+      );
+      return;
+    }
+
+    setFileError(null);
     const fixed = incoming.map((t) => ({
       ...t,
       accountId,
@@ -92,10 +106,18 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !selectedAccountId || !targetAccount) return;
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    if (!file) return;
+
+    if (!selectedAccountId || !targetAccount) {
+      setFileError('Debes crear y seleccionar una cuenta o tarjeta antes de subir una cartola.');
+      inputEl.value = '';
+      return;
+    }
 
     setFileError(null);
+    setImportError(null);
     const lowerName = file.name.toLowerCase();
     const hasAllowedExt = ALLOWED_IMPORT_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
 
@@ -104,7 +126,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         `Formato no permitido (${file.name}). Solo se aceptan archivos ${ALLOWED_IMPORT_EXTENSIONS.join(', ')}.`
       );
       setFileName('');
-      e.target.value = '';
+      inputEl.value = '';
       return;
     }
 
@@ -114,7 +136,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         `El archivo pesa ${sizeMb} MB y supera el límite máximo de seguridad de 5 MB.`
       );
       setFileName('');
-      e.target.value = '';
+      inputEl.value = '';
       return;
     }
 
@@ -136,12 +158,22 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       setFileError('Error al leer el archivo. Revisa el formato e intenta de nuevo.');
       console.error(err);
     } finally {
+      inputEl.value = '';
       setIsProcessing(false);
     }
   };
 
   const handleParseText = () => {
-    if (!rawText.trim() || !selectedAccountId || !targetAccount) return;
+    setFileError(null);
+    setImportError(null);
+    if (!selectedAccountId || !targetAccount) {
+      setFileError('Debes crear y seleccionar una cuenta o tarjeta antes de interpretar movimientos.');
+      return;
+    }
+    if (!rawText.trim()) {
+      setFileError('Pega las líneas de movimientos desde tu PDF o portal bancario antes de interpretar.');
+      return;
+    }
     const txs = parseRawText(rawText, selectedAccountId, targetAccount.type, categoryMappings, autoRules);
     processIncomingTransactions(txs, selectedAccountId, targetAccount.closingDay);
   };
@@ -198,6 +230,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const handleConfirmImport = async () => {
     if (parsedPreview.length === 0 || !selectedAccountId || isImporting) return;
     setIsImporting(true);
+    setImportError(null);
     try {
       const importBaseTime = Date.now();
       const finalTransactions = parsedPreview.map((tx, idx) => ({
@@ -209,8 +242,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       }));
       await onImport(finalTransactions);
       onClose();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error durante la importación:', err);
+      setImportError(
+        err?.message || 'No se pudieron guardar las transacciones en la nube. Intenta nuevamente.'
+      );
     } finally {
       setIsImporting(false);
     }
@@ -255,16 +291,34 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             </label>
             <select
               value={selectedAccountId}
+              disabled={!hasAccounts}
               onChange={(e) => handleAccountChange(e.target.value)}
-              className="w-full py-2.5 px-3 text-xs bg-[#141422] border border-[#302840] panel-rim rounded-xl text-[#E8E0F0] font-headline font-semibold focus:outline-none focus:border-[#00FFCC] focus:ring-1 focus:ring-[#00FFCC] transition"
+              className="w-full py-2.5 px-3 text-xs bg-[#141422] border border-[#302840] panel-rim rounded-xl text-[#E8E0F0] font-headline font-semibold focus:outline-none focus:border-[#00FFCC] focus:ring-1 focus:ring-[#00FFCC] transition disabled:opacity-50"
             >
-              {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id} className="bg-[#0F0F1A] text-[#E8E0F0]">
-                  {acc.type === 'credit_card' ? '💳 TC: ' : '🏦 '} {acc.name} ({acc.bank})
-                  {acc.closingDay ? ` [Corte: día ${acc.closingDay}]` : ''}
+              {accounts.length === 0 ? (
+                <option value="" className="bg-[#0F0F1A] text-[#A098B0]">
+                  Sin cuentas creadas
                 </option>
-              ))}
+              ) : (
+                accounts.map((acc) => (
+                  <option key={acc.id} value={acc.id} className="bg-[#0F0F1A] text-[#E8E0F0]">
+                    {acc.type === 'credit_card' ? '💳 TC: ' : '🏦 '} {acc.name} ({acc.bank})
+                    {acc.closingDay ? ` [Corte: día ${acc.closingDay}]` : ''}
+                  </option>
+                ))
+              )}
             </select>
+            {!hasAccounts && (
+              <p
+                role="alert"
+                className="text-[11px] text-amber-200 bg-amber-500/15 px-3 py-2 rounded-xl border border-amber-500/40 mt-2 flex items-center gap-1.5 font-sans"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                <span>
+                  Aún no tienes cuentas o tarjetas creadas. Crea una en <b>Cuentas</b> antes de subir tu cartola.
+                </span>
+              </p>
+            )}
             {targetAccount?.closingDay && (
               <p className="text-[11px] text-[#00FFCC] bg-[#00FFCC]/10 px-3 py-1.5 rounded-xl border border-[#00FFCC]/25 mt-2 flex items-center gap-1.5 font-sans">
                 <Calendar className="w-3.5 h-3.5 text-[#00FFCC] flex-shrink-0" />
@@ -360,12 +414,19 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         {/* Tab Content */}
         <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 scrollbar-thin scrollbar-thumb-slate-800">
           {activeTab === 'file' ? (
-            <div className="border-2 border-dashed border-[#00FFCC]/40 hover:border-[#00FFCC] rounded-2xl p-8 text-center bg-[#141422]/60 hover:bg-[#141422] transition cursor-pointer relative group">
+            <div
+              className={`border-2 border-dashed rounded-2xl p-8 text-center transition relative group ${
+                hasAccounts
+                  ? 'border-[#00FFCC]/40 hover:border-[#00FFCC] bg-[#141422]/60 hover:bg-[#141422] cursor-pointer'
+                  : 'border-[#302840] bg-[#141422]/30 opacity-60 cursor-not-allowed'
+              }`}
+            >
               <input
                 type="file"
                 accept=".csv, .xlsx, .xls, .txt"
+                disabled={!hasAccounts || isProcessing}
                 onChange={handleFileUpload}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
               />
               <div className="p-3 bg-[#00FFCC]/10 text-[#00FFCC] w-12 h-12 rounded-2xl mx-auto mb-3 flex items-center justify-center border border-[#00FFCC]/20 group-hover:scale-105 transition">
                 <Upload className="w-6 h-6 text-[#00FFCC]" />
@@ -411,10 +472,29 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               <button
                 type="button"
                 onClick={handleParseText}
-                className="w-full bg-[#1C1C2E] hover:bg-[#25253C] text-[#00FFCC] border border-[#00FFCC]/30 hover:border-[#00FFCC] font-headline font-bold text-xs py-2.5 px-4 rounded-xl transition shadow-sm"
+                disabled={!hasAccounts}
+                className="w-full bg-[#1C1C2E] hover:bg-[#25253C] disabled:opacity-50 disabled:cursor-not-allowed text-[#00FFCC] border border-[#00FFCC]/30 hover:border-[#00FFCC] font-headline font-bold text-xs py-2.5 px-4 rounded-xl transition shadow-sm"
               >
                 Interpretar Texto Bancario
               </button>
+              {fileError && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 font-sans"
+                >
+                  {fileError}
+                </div>
+              )}
+            </div>
+          )}
+
+          {importError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 flex items-center gap-2 font-sans"
+            >
+              <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+              <span>{importError}</span>
             </div>
           )}
 

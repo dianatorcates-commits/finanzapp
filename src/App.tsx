@@ -1120,9 +1120,13 @@ export function App() {
         const result = await saveCloudTransactionsBatch(currentUser.id, newTxs, accounts);
         if (!result.success) {
           console.warn(`Guardado de cartola parcial: ${result.savedCount} de ${newTxs.length} guardadas. Errores:`, result.errors);
+          throw new Error(
+            `Solo se pudieron guardar ${result.savedCount} de ${newTxs.length} transacciones en la nube. Verifica tu conexión o intenta nuevamente.`
+          );
         }
       } catch (err) {
         console.error('Error guardando cartola importada en Supabase:', err);
+        throw err;
       } finally {
         isImportingRef.current = false;
       }
