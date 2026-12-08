@@ -160,6 +160,18 @@ export function computeMascotTier(txTodayCount: number, daysInactive: number): M
 }
 
 /**
+ * Returns true during the Christmas seasonal mascot period (Dec 8 - Dec 26 inclusive).
+ */
+export function isChristmasSeason(dateStr?: string): boolean {
+  const target = dateStr || getTodayDateString();
+  const match = target.match(/^\d{4}-(\d{2})-(\d{2})/);
+  if (!match) return false;
+  const month = parseInt(match[1], 10);
+  const day = parseInt(match[2], 10);
+  return month === 12 && day >= 8 && day <= 26;
+}
+
+/**
  * Core engine: evaluates current transactions and user context, returning full mascot status,
  * animation, message, and mood attributes according to Issue #29 and Issue #42 specs.
  */
@@ -205,13 +217,17 @@ export function getMascotState(
     (isCreatedToday && hasNoData) ||
     (accountsCount === 0 && transactions.length === 0 && userCreatedAt !== undefined);
 
+  const christmas = isChristmasSeason(todayStr);
+
   if (shouldWelcome) {
     return {
       tier: 'welcome',
       stateName: '¡Bienvenido/a!',
       txTodayCount: 0,
       daysInactive: 0,
-      image: '/images/wallet_mascot_welcome_128x128.png',
+      image: christmas
+        ? '/images/christmas_orig_welcome_128x128.png'
+        : '/images/wallet_mascot_welcome_128x128.png',
       animationClass: 'mascot-happy-bounce',
       message: '👋 ¡Hola! Soy tu Billetera Inteligente. ¡Qué alegría tenerte aquí! Agrega tu primera cuenta bancaria o carga una cartola para comenzar a ordenar tus finanzas juntos.',
       energyPercent: 100,
@@ -233,7 +249,9 @@ export function getMascotState(
         stateName: 'Sueño Profundo (Inactiva)',
         txTodayCount,
         daysInactive,
-        image: '/images/wallet_mascot_sleeping_128x128.png',
+        image: christmas
+          ? '/images/christmas_orig_stage0_sleeping_128x128.png'
+          : '/images/wallet_mascot_sleeping_128x128.png',
         animationClass: 'mascot-breathe',
         message: 'Zzz... 5 días inactiva... Anota un gasto para despertarme 💤',
         energyPercent: 10,
@@ -248,7 +266,9 @@ export function getMascotState(
         stateName: 'Espera Matutina',
         txTodayCount,
         daysInactive,
-        image: '/images/wallet_mascot_sleepy_128x128.png',
+        image: christmas
+          ? '/images/christmas_orig_stage1_sleepy_128x128.png'
+          : '/images/wallet_mascot_sleepy_128x128.png',
         animationClass: 'mascot-breathe',
         message: '☀️ ¡Buenos días! Esperando tu primer movimiento de hoy.',
         energyPercent: 35,
@@ -263,7 +283,9 @@ export function getMascotState(
         stateName: 'Desperezándose',
         txTodayCount,
         daysInactive,
-        image: '/images/wallet_mascot_sleepy_128x128.png',
+        image: christmas
+          ? '/images/christmas_orig_stage1_sleepy_128x128.png'
+          : '/images/wallet_mascot_sleepy_128x128.png',
         animationClass: 'mascot-yawn',
         message: '🥱 ¡Buaah! Frotándome los ojitos... Ya casi me levanto.',
         energyPercent: 60,
@@ -278,7 +300,9 @@ export function getMascotState(
         stateName: 'Despierta & Atenta',
         txTodayCount,
         daysInactive,
-        image: '/images/wallet_mascot_neutral_128x128.png',
+        image: christmas
+          ? '/images/christmas_orig_stage2_neutral_128x128.png'
+          : '/images/wallet_mascot_neutral_128x128.png',
         animationClass: 'mascot-steady',
         message: '😐 Listo, ya abrí los ojos. Atento a todos tus movimientos.',
         energyPercent: 80,
@@ -294,7 +318,9 @@ export function getMascotState(
         stateName: 'Plenamente Activa & Feliz',
         txTodayCount,
         daysInactive,
-        image: '/images/homologated_stage3_happy_128x128.png',
+        image: christmas
+          ? '/images/christmas_orig_stage3_happy_128x128.png'
+          : '/images/homologated_stage3_happy_128x128.png',
         animationClass: 'mascot-happy-bounce',
         message: '😄🎉 ¡Siiii! ¡Al fin totalmente activa y con las finanzas al día!',
         energyPercent: 100,
