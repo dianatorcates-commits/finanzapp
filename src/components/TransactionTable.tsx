@@ -14,7 +14,8 @@ import {
   Layers,
   ArrowUpDown,
   Check,
-  Unlink
+  Unlink,
+  Gift
 } from 'lucide-react';
 import { ComputedTransaction, Account, CategoryMapping, TransactionType } from '../types';
 import { getParentCategory, TRANSACTION_TYPES } from '../utils/categorizer';
@@ -170,6 +171,11 @@ interface TransactionTableProps {
   onAddTransaction: (newTx: any) => void;
   onOpenBillingModal?: () => void;
   onRemoveAllocationsByPayment?: (paymentId: string) => void;
+  onRedeemPurchase?: (
+    purchase: ComputedTransaction,
+    redeemedAmount: number,
+    redeemDate: string
+  ) => Promise<void> | void;
 }
 
 export const TransactionTable: React.FC<TransactionTableProps> = ({
@@ -182,7 +188,8 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
   onDeleteTransactionsBatch,
   onAddTransaction,
   onOpenBillingModal,
-  onRemoveAllocationsByPayment
+  onRemoveAllocationsByPayment,
+  onRedeemPurchase
 }) => {
   // Quick Filter Chips State: 'all' | 'pending' | 'credit_card' | 'debit_transfer' | 'installments'
   const [quickFilter, setQuickFilter] = useState<'all' | 'pending' | 'credit_card' | 'debit_transfer' | 'installments'>('all');
@@ -191,6 +198,49 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
   const [sortBy, setSortBy] = useState<'recent' | 'amount' | 'reconciliation'>('recent');
 
   const [showAddForm, setShowAddForm] = useState(false);
+
+  // Points Redemption Modal State (Issue #80)
+  const [redeemingTx, setRedeemingTx] = useState<ComputedTransaction | null>(null);
+  const [redeemAmount, setRedeemAmount] = useState<string>('');
+  const [redeemDate, setRedeemDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [redeemError, setRedeemError] = useState<string | null>(null);
+  const [isRedeeming, setIsRedeeming] = useState<boolean>(false);
+
+  const handleOpenRedeemModal = (tx: ComputedTransaction) => {
+    const pending = tx.netAmount > 0 ? tx.netAmount : tx.amount;
+    setRedeemingTx(tx);
+    setRedeemAmount(String(Math.round(pending)));
+    setRedeemDate(new Date().toISOString().split('T')[0]);
+    setRedeemError(null);
+  };
+
+  const handleConfirmRedeem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!redeemingTx || !onRedeemPurchase || isRedeeming) return;
+
+    const maxAllowed = Math.round(redeemingTx.netAmount > 0 ? redeemingTx.netAmount : redeemingTx.amount);
+    const parsedAmt = parseFloat(redeemAmount.replace(/[^\d.]/g, ''));
+
+    if (isNaN(parsedAmt) || parsedAmt <= 0) {
+      setRedeemError('Ingresa un monto canjeado mayor a $0.');
+      return;
+    }
+    if (parsedAmt > maxAllowed) {
+      setRedeemError(`El monto canjeado no puede superar el saldo pendiente (${formatCLP(maxAllowed)}).`);
+      return;
+    }
+
+    setIsRedeeming(true);
+    setRedeemError(null);
+    try {
+      await onRedeemPurchase(redeemingTx, Math.round(parsedAmt), redeemDate || new Date().toISOString().split('T')[0]);
+      setRedeemingTx(null);
+    } catch (err: any) {
+      setRedeemError(err?.message || 'Error al registrar el canje de puntos.');
+    } finally {
+      setIsRedeeming(false);
+    }
+  };
   const [newDate, setNewDate] = useState(new Date().toISOString().split('T')[0]);
   const [newAccountId, setNewAccountId] = useState(accounts[0]?.id || '');
   const [newPeriod, setNewPeriod] = useState(() => {
@@ -1014,6 +1064,15 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
                             <Link2 className="w-3.5 h-3.5" />
                           </button>
                         )}
+                        {isPurchase && tx.netAmount > 0 && onRedeemPurchase && (
+                          <button
+                            onClick={() => handleOpenRedeemModal(tx)}
+                            className="p-1.5 bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/35 rounded-lg transition"
+                            title="Canjear con puntos (genera reversa y marca pagada)"
+                          >
+                            <Gift className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {(tx.allocatedPaymentUsage ?? 0) > 0 && onRemoveAllocationsByPayment && (
                           <button
                             onClick={() => {
@@ -1205,6 +1264,15 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
                         }
                       >
                         <Link2 className="w-4 h-4" />
+                      </button>
+                    )}
+                    {isPurchase && tx.netAmount > 0 && onRedeemPurchase && (
+                      <button
+                        onClick={() => handleOpenRedeemModal(tx)}
+                        className="p-2 rounded-xl bg-purple-500/15 text-purple-300 border border-purple-500/35 hover:bg-purple-500/25"
+                        title="Canjear con puntos"
+                      >
+                        <Gift className="w-4 h-4" />
                       </button>
                     )}
                     {(tx.allocatedPaymentUsage ?? 0) > 0 && onRemoveAllocationsByPayment && (
@@ -1482,6 +1550,139 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
                     className="px-4 py-2 bg-[#00FFCC] hover:bg-[#00e6b8] text-black text-xs font-headline font-bold rounded-xl transition shadow-lg shadow-[#00FFCC]/20"
                   >
                     Guardar Cambios
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Modal de Canje de Puntos (Issue #80 - Web & Mobile) */}
+      {redeemingTx &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150 font-sans"
+            onClick={() => !isRedeeming && setRedeemingTx(null)}
+          >
+            <div
+              className="bg-[#141422] border border-purple-500/40 rounded-2xl shadow-2xl max-w-md w-full overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="p-4 sm:p-5 border-b border-[#302840] flex items-center justify-between bg-[#11111B]">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-purple-500/15 text-purple-300 border border-purple-500/35">
+                    <Gift className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-headline font-bold text-white">
+                      Canjear Compra con Puntos
+                    </h3>
+                    <p className="text-[11px] text-[#A098B0] truncate max-w-[240px]">
+                      {redeemingTx.description}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !isRedeeming && setRedeemingTx(null)}
+                  className="text-[#A098B0] hover:text-white p-1.5 rounded-xl hover:bg-[#1C1C2E] transition"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleConfirmRedeem} className="p-4 sm:p-5 space-y-4">
+                <div className="bg-[#0A0A12] border border-[#302840] rounded-xl p-3 flex items-center justify-between text-xs">
+                  <span className="text-[#A098B0]">Saldo pendiente de la compra</span>
+                  <span className="font-mono font-bold text-[#FFE04A]">
+                    {formatCLP(redeemingTx.netAmount > 0 ? redeemingTx.netAmount : redeemingTx.amount)}
+                  </span>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-mono font-bold uppercase text-[#A098B0]">
+                      Monto Canjeado (CLP)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRedeemAmount(
+                          String(
+                            Math.round(
+                              redeemingTx.netAmount > 0 ? redeemingTx.netAmount : redeemingTx.amount
+                            )
+                          )
+                        )
+                      }
+                      className="text-[10px] font-mono font-bold text-purple-300 hover:text-purple-200 underline"
+                    >
+                      Canje total
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min="1"
+                    max={Math.round(redeemingTx.netAmount > 0 ? redeemingTx.netAmount : redeemingTx.amount)}
+                    step="1"
+                    required
+                    value={redeemAmount}
+                    onChange={(e) => setRedeemAmount(e.target.value)}
+                    className="w-full text-sm py-2.5 px-3 bg-[#0E0E18] border border-[#302840] text-white rounded-xl focus:outline-none focus:border-purple-400 font-mono font-bold"
+                    placeholder="Ej: 10000"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-mono font-bold uppercase text-[#A098B0] mb-1">
+                    Fecha del Canje
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={redeemDate}
+                    onChange={(e) => setRedeemDate(e.target.value)}
+                    className="w-full text-xs py-2.5 px-3 bg-[#0E0E18] border border-[#302840] text-white rounded-xl focus:outline-none focus:border-purple-400 font-mono"
+                  />
+                </div>
+
+                <div className="bg-purple-500/10 border border-purple-500/30 rounded-xl p-3 text-[11px] text-purple-200 space-y-1">
+                  <p className="font-semibold text-white">Al confirmar se creará automáticamente:</p>
+                  <p className="font-mono text-emerald-300 truncate">
+                    • Canje {redeemingTx.description.replace(/^canje\s+/i, '').trim()} (-
+                    {formatCLP(Number(redeemAmount) || 0)})
+                  </p>
+                  <p className="text-[#A098B0]">
+                    Y quedará asociada automáticamente como pago de la compra original.
+                  </p>
+                </div>
+
+                {redeemError && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200"
+                  >
+                    {redeemError}
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-[#302840] flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={isRedeeming}
+                    onClick={() => setRedeemingTx(null)}
+                    className="px-4 py-2 bg-[#0E0E18] hover:bg-slate-800 text-[#A098B0] hover:text-white text-xs font-headline font-semibold rounded-xl transition border border-[#302840]"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isRedeeming}
+                    className="px-4 py-2 bg-purple-500 hover:bg-purple-400 disabled:opacity-50 text-white text-xs font-headline font-bold rounded-xl transition shadow-lg shadow-purple-500/20 flex items-center gap-1.5"
+                  >
+                    <Gift className="w-3.5 h-3.5" />
+                    <span>{isRedeeming ? 'Registrando...' : 'Confirmar Canje'}</span>
                   </button>
                 </div>
               </form>
