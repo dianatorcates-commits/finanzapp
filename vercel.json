@@ -1,4 +1,10 @@
 {
+  "crons": [
+    {
+      "path": "/api/daily-checkin",
+      "schedule": "0 0 * * *"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",

@@ -1030,7 +1030,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const cqMessageId: number | undefined = cqMsg?.message_id;
       const cqText: string = cqMsg?.text || '';
 
-      if (!cqChatId || !cqMessageId || !cqData.startsWith('d:')) {
+      if (!cqChatId || !cqMessageId || (!cqData.startsWith('d:') && !cqData.startsWith('ci:'))) {
         await answerCallbackQuery(cqId);
         return res.status(200).json({ ok: true });
       }
@@ -1048,6 +1048,58 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       const userId = profile.user_id;
+
+      // ------------------------------------------------------------
+      // 0.1. CHECK-IN DIARIO (ci:no_spend:<YYYY-MM-DD> | ci:later:<YYYY-MM-DD> - ISSUE #79)
+      // ------------------------------------------------------------
+      if (cqData.startsWith('ci:')) {
+        const parts = cqData.split(':');
+        const status = parts[1] === 'no_spend' ? 'no_spend' : parts[1] === 'later' ? 'later' : null;
+        const checkinDate = parts[2] && /^\d{4}-\d{2}-\d{2}$/.test(parts[2]) ? parts[2] : getChileCurrentDate();
+
+        if (!status) {
+          await answerCallbackQuery(cqId);
+          return res.status(200).json({ ok: true });
+        }
+
+        const { error: upsertErr } = await supabaseAdmin.from('daily_checkins').upsert(
+          {
+            user_id: userId,
+            checkin_date: checkinDate,
+            status,
+            source: 'telegram',
+            responded_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id,checkin_date' }
+        );
+
+        if (upsertErr) {
+          console.error('[daily-checkin] Error guardando check-in en daily_checkins:', upsertErr);
+        }
+
+        const formattedDate = formatDateDMY(checkinDate);
+        if (status === 'no_spend') {
+          await answerCallbackQuery(cqId, 'Día sin gastos registrado 🙌');
+          await editTelegramMessage(
+            cqChatId,
+            cqMessageId,
+            `✅ *¡Excelente! Día Sin Gasto registrado* (${formattedDate})\n` +
+            `━━━━━━━━━━━━━━━━━━\n` +
+            `Quedó anotado que hoy no realizaste gastos. ¡Sigue así! 💪`
+          );
+        } else {
+          await answerCallbackQuery(cqId, '¡Anotado para luego! 👍');
+          await editTelegramMessage(
+            cqChatId,
+            cqMessageId,
+            `🕒 *¡Entendido! Quedó anotado* (${formattedDate})\n` +
+            `━━━━━━━━━━━━━━━━━━\n` +
+            `Cuando tengas un momento, puedes escribirme tus gastos aquí mismo o subir tu cartola en FinanzApp Web.`
+          );
+        }
+
+        return res.status(200).json({ ok: true, checkinDate, status });
+      }
 
       // Cancelar borrador
       if (cqData === 'd:no') {
