@@ -115,6 +115,21 @@ export interface TelegramProfile {
   notify_daily_checkin?: boolean;
   notify_tc_closing?: boolean;
   notify_weekly_summary?: boolean;
+  notify_announcements?: boolean;
+  created_at?: string;
+}
+
+export interface AppAnnouncement {
+  id: string;
+  slug?: string | null;
+  title: string;
+  message: string;
+  type: 'release' | 'seasonal' | 'notice';
+  send_telegram: boolean;
+  show_in_app: boolean;
+  is_active: boolean;
+  scheduled_for: string;
+  telegram_sent_at?: string | null;
   created_at?: string;
 }
 

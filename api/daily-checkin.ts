@@ -362,6 +362,51 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
+    // ------------------------------------------------------------
+    // D. COMUNICADOS Y NOVEDADES PROGRAMADOS EN TELEGRAM (Issue #83)
+    // Respeta estrictamente notify_enabled !== false && notify_announcements !== false
+    // ------------------------------------------------------------
+    let announcementsDispatched = 0;
+    let announcementMessagesSent = 0;
+    const nowIso = new Date().toISOString();
+
+    const { data: dueAnnouncements, error: annErr } = await supabaseAdmin
+      .from('app_announcements')
+      .select('*')
+      .eq('is_active', true)
+      .eq('send_telegram', true)
+      .is('telegram_sent_at', null)
+      .lte('scheduled_for', nowIso)
+      .order('scheduled_for', { ascending: true });
+
+    if (annErr) {
+      console.warn('[daily-checkin] Aviso consultando app_announcements:', annErr.message);
+    } else if (dueAnnouncements && dueAnnouncements.length > 0) {
+      const eligibleRecipients = linkedProfiles.filter(
+        (p) => p.notify_enabled !== false && p.notify_announcements !== false
+      );
+
+      for (const ann of dueAnnouncements) {
+        const formattedMsg = `${ann.title}\n━━━━━━━━━━━━━━━━━━\n\n${ann.message}`;
+        let sentForAnn = 0;
+        for (const recipient of eligibleRecipients) {
+          const ok = await sendTelegram(recipient.telegram_chat_id, formattedMsg);
+          if (ok) {
+            sentForAnn += 1;
+            announcementMessagesSent += 1;
+          }
+        }
+
+        // Marcar como enviado para evitar duplicación en ejecuciones futuras
+        await supabaseAdmin
+          .from('app_announcements')
+          .update({ telegram_sent_at: new Date().toISOString() })
+          .eq('id', ann.id);
+        announcementsDispatched += 1;
+        console.info(`[daily-checkin] Comunicado "${ann.title}" enviado a ${sentForAnn} usuario(s).`);
+      }
+    }
+
     return res.status(200).json({
       ok: true,
       date: todayChile,
@@ -373,6 +418,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       skippedCheckinCount,
       tcAlertsSent,
       weeklySummariesSent,
+      announcementsDispatched,
+      announcementMessagesSent,
     });
   } catch (err: any) {
     console.error('[daily-checkin] Error no controlado:', err);
