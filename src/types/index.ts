@@ -111,6 +111,10 @@ export interface TelegramProfile {
   link_token?: string | null;
   token_expires_at?: string | null;
   webhook_token?: string | null;
+  notify_enabled?: boolean;
+  notify_daily_checkin?: boolean;
+  notify_tc_closing?: boolean;
+  notify_weekly_summary?: boolean;
   created_at?: string;
 }
 

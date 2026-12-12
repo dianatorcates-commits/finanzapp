@@ -1165,6 +1165,29 @@ export async function unlinkTelegramProfile(userId: string): Promise<boolean> {
   return true;
 }
 
+export interface TelegramNotificationPrefs {
+  notify_enabled: boolean;
+  notify_daily_checkin: boolean;
+  notify_tc_closing: boolean;
+  notify_weekly_summary: boolean;
+}
+
+export async function updateTelegramNotificationPrefs(
+  userId: string,
+  prefs: Partial<TelegramNotificationPrefs>
+): Promise<boolean> {
+  const { error } = await supabase
+    .from('telegram_profiles')
+    .update(prefs)
+    .eq('user_id', userId);
+
+  if (error) {
+    console.error('Error updating telegram notification preferences:', error);
+    throw error;
+  }
+  return true;
+}
+
 // ==========================================
 // 4. ANDROID / WALLET WEBHOOK SERVICES
 // ==========================================

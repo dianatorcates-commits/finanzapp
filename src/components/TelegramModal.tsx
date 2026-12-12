@@ -12,10 +12,16 @@ import {
   RefreshCw,
   Bot,
   HelpCircle,
-  FileText
+  FileText,
+  Bell
 } from 'lucide-react';
 import { TelegramProfile, Account } from '../types';
-import { generateTelegramLinkToken, unlinkTelegramProfile, getTelegramProfile } from '../services/supabaseService';
+import {
+  generateTelegramLinkToken,
+  unlinkTelegramProfile,
+  getTelegramProfile,
+  updateTelegramNotificationPrefs
+} from '../services/supabaseService';
 
 interface TelegramModalProps {
   currentUser: any;
@@ -38,6 +44,37 @@ export const TelegramModal: React.FC<TelegramModalProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedTemplate, setCopiedTemplate] = useState(false);
   const [timeLeft, setTimeLeft] = useState<number | null>(null);
+  const [isSavingPrefs, setIsSavingPrefs] = useState(false);
+  const [prefsFeedback, setPrefsFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const handleTogglePref = async (
+    key: 'notify_enabled' | 'notify_daily_checkin' | 'notify_tc_closing' | 'notify_weekly_summary'
+  ) => {
+    if (!currentUser?.id || !profile || isSavingPrefs) return;
+    const currentVal = profile[key] !== false;
+    const nextVal = !currentVal;
+
+    const optimisticProfile: TelegramProfile = { ...profile, [key]: nextVal };
+    setProfile(optimisticProfile);
+    setIsSavingPrefs(true);
+    setPrefsFeedback(null);
+
+    try {
+      await updateTelegramNotificationPrefs(currentUser.id, { [key]: nextVal });
+      if (onProfileUpdated) onProfileUpdated(optimisticProfile);
+      setPrefsFeedback({ type: 'ok', text: 'Preferencia guardada ✓' });
+      setTimeout(() => setPrefsFeedback(null), 2200);
+    } catch (err) {
+      // Rollback optimistic update if DB columns are not provisioned yet
+      setProfile(profile);
+      setPrefsFeedback({
+        type: 'err',
+        text: 'No se pudo guardar. Verifica haber ejecutado la migración SQL del Issue #82 en Supabase.'
+      });
+    } finally {
+      setIsSavingPrefs(false);
+    }
+  };
 
   // Configurable Bot Username (reads from env or local storage, fallback to FinanzAppGastosBot)
   const defaultBotName = (import.meta.env.VITE_TELEGRAM_BOT_NAME as string) || 'FinanzAppGastosBot';
@@ -268,6 +305,105 @@ Fecha: Hoy`;
                     </button>
                   </div>
                 )}
+              </div>
+
+              {/* Preferencias de Notificaciones Proactivas (Issue #82) */}
+              <div className="bg-slate-800/50 border border-slate-700/60 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-[#00FFCC]" />
+                    <span className="text-xs font-bold text-slate-200">
+                      Preferencias de Notificaciones en Telegram
+                    </span>
+                  </div>
+                  {prefsFeedback && (
+                    <span
+                      className={`text-[11px] font-medium ${
+                        prefsFeedback.type === 'ok' ? 'text-emerald-400' : 'text-rose-300'
+                      }`}
+                    >
+                      {prefsFeedback.text}
+                    </span>
+                  )}
+                </div>
+
+                {/* Toggle Maestro */}
+                <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-900/70 border border-slate-700/60 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-bold text-white">Activar notificaciones proactivas</p>
+                    <p className="text-[11px] text-slate-400">
+                      Interruptor general para recibir alertas y resúmenes automáticos del bot.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={profile?.notify_enabled !== false}
+                    disabled={isSavingPrefs}
+                    onChange={() => handleTogglePref('notify_enabled')}
+                    className="w-4 h-4 accent-[#00FFCC] cursor-pointer shrink-0"
+                  />
+                </label>
+
+                {/* Toggles Individuales */}
+                <div
+                  className={`space-y-2 pl-1 transition-opacity ${
+                    profile?.notify_enabled === false ? 'opacity-45 pointer-events-none' : ''
+                  }`}
+                >
+                  <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-900/40 border border-slate-800 cursor-pointer hover:border-slate-700">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-200">
+                        💳 Recordatorio de corte y pago de TC
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Avisa 2 días antes del corte o vencimiento cuánto llevas facturado en cada tarjeta.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={profile?.notify_tc_closing !== false}
+                      disabled={isSavingPrefs || profile?.notify_enabled === false}
+                      onChange={() => handleTogglePref('notify_tc_closing')}
+                      className="w-4 h-4 accent-[#00FFCC] cursor-pointer shrink-0"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-900/40 border border-slate-800 cursor-pointer hover:border-slate-700">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-200">
+                        📊 Resumen semanal (domingos)
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Total gastado en la semana, categorías cerca del tope (≥ 80%) y días Cero Gasto.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={profile?.notify_weekly_summary !== false}
+                      disabled={isSavingPrefs || profile?.notify_enabled === false}
+                      onChange={() => handleTogglePref('notify_weekly_summary')}
+                      className="w-4 h-4 accent-[#00FFCC] cursor-pointer shrink-0"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-900/40 border border-slate-800 cursor-pointer hover:border-slate-700">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-200">
+                        🌙 Check-in diario (21:00 hrs)
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Solo si no registraste gastos ese día (botones &quot;No gasté hoy&quot; / &quot;Registraré luego&quot;).
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={profile?.notify_daily_checkin !== false}
+                      disabled={isSavingPrefs || profile?.notify_enabled === false}
+                      onChange={() => handleTogglePref('notify_daily_checkin')}
+                      className="w-4 h-4 accent-[#00FFCC] cursor-pointer shrink-0"
+                    />
+                  </label>
+                </div>
               </div>
 
               {/* Bot Info & Fast Commands */}
