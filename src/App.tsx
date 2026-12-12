@@ -1740,6 +1740,68 @@ export function App() {
     }
   };
 
+  // Canje de puntos en compra: crea reversa/abono y la asocia automáticamente como pagada (Issue #80)
+  const handleRedeemPurchase = async (
+    purchase: ComputedTransaction,
+    redeemedAmount: number,
+    redeemDate: string
+  ) => {
+    const acc = accounts.find((a) => a.id === purchase.accountId);
+    const isCreditCard = acc?.type === 'credit_card';
+    const redeemId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `tx-canje-${Date.now()}`;
+    const redeemPeriod = calculateTransactionPeriod(redeemDate, acc?.closingDay);
+    const cleanDesc = purchase.description.replace(/^canje\s+/i, '').trim();
+    const redeemDescription = `Canje ${cleanDesc}`;
+
+    const redeemTx: Transaction = {
+      id: redeemId,
+      accountId: purchase.accountId,
+      date: redeemDate,
+      period: redeemPeriod,
+      description: redeemDescription,
+      rawDescription: redeemDescription,
+      amount: Math.abs(redeemedAmount),
+      transactionType: isCreditCard ? 'pago_tc' : 'ingreso_venta',
+      category: 'Abonos y Pagos',
+      subcategory: 'Canje de Puntos',
+      allocations: [],
+      notes: `Canje de puntos asociado a: ${purchase.description}`,
+      created_at: new Date().toISOString()
+    };
+
+    const withRedeem = [redeemTx, ...transactions];
+    const updated = addPaymentAllocation(
+      withRedeem,
+      purchase.id,
+      redeemTx.id,
+      Math.abs(redeemedAmount),
+      acc?.closingDay,
+      'reimbursement'
+    );
+
+    setTransactions(updated);
+
+    if (currentUser?.id) {
+      try {
+        localStorage.setItem(
+          `${STORAGE_KEY_TRANSACTIONS}_${currentUser.id}`,
+          JSON.stringify(updated)
+        );
+      } catch (e) {
+        console.error('Error guardando canje en localStorage:', e);
+      }
+
+      await saveCloudTransaction(currentUser.id, redeemTx);
+      const updatedPurchase = updated.find((t) => t.id === purchase.id);
+      if (updatedPurchase) {
+        await saveCloudTransaction(currentUser.id, updatedPurchase);
+      }
+    }
+  };
+
   const handleRemoveAllocationsByPayment = async (paymentId: string) => {
     const updated = removeAllocationsByPayment(transactions, paymentId);
     setTransactions(updated);
@@ -2317,6 +2379,7 @@ export function App() {
                 onAddTransaction={handleAddManualTransaction}
                 onOpenBillingModal={() => setIsBillingModalOpen(true)}
                 onRemoveAllocationsByPayment={handleRemoveAllocationsByPayment}
+                onRedeemPurchase={handleRedeemPurchase}
               />
             ) : activeTab === 'categories' ? (
               <CategoryManagementView
