@@ -11,7 +11,8 @@ import {
   AlertTriangle,
   Trash2,
   CheckCircle,
-  Loader2
+  Loader2,
+  Lock
 } from 'lucide-react';
 import { Account, Transaction, AutoCategoryRule, CategoryMapping } from '../types';
 import { parseCSVFile, parseExcelFile, parseRawText, analyzeCartolaDuplicates } from '../utils/parser';
@@ -55,9 +56,13 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [importError, setImportError] = useState<string | null>(null);
   const [showFormatGuide, setShowFormatGuide] = useState<boolean>(false);
   const [bulkPeriodInput, setBulkPeriodInput] = useState<string>('');
+  // PDF password state (Issue #81 - 100% client-side, never sent to server)
+  const [pendingPdfFile, setPendingPdfFile] = useState<File | null>(null);
+  const [pdfPassword, setPdfPassword] = useState<string>('');
+  const [pdfPasswordError, setPdfPasswordError] = useState<string | null>(null);
 
   const MAX_IMPORT_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB max (Issue #73)
-  const ALLOWED_IMPORT_EXTENSIONS = ['.csv', '.xlsx', '.xls', '.txt'];
+  const ALLOWED_IMPORT_EXTENSIONS = ['.pdf', '.csv', '.xlsx', '.xls', '.txt'];
 
   const targetAccount = accounts.find((a) => a.id === selectedAccountId);
   const hasAccounts = accounts.length > 0 && Boolean(selectedAccountId && targetAccount);
@@ -142,10 +147,37 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
     setIsProcessing(true);
     setFileName(file.name);
+    setPendingPdfFile(null);
+    setPdfPassword('');
+    setPdfPasswordError(null);
 
     try {
       let txs: Transaction[] = [];
-      if (lowerName.endsWith('.csv')) {
+      if (lowerName.endsWith('.pdf')) {
+        const { parsePDFFile, PDFPasswordRequiredError, PDFEmptyTextError } = await import('../utils/pdfParser');
+        try {
+          txs = await parsePDFFile(
+            file,
+            selectedAccountId,
+            targetAccount.type,
+            targetAccount.bank,
+            categoryMappings,
+            autoRules
+          );
+        } catch (pdfErr: any) {
+          if (pdfErr instanceof PDFPasswordRequiredError || pdfErr?.name === 'PDFPasswordRequiredError') {
+            setPendingPdfFile(file);
+            setPdfPasswordError(null);
+            setFileError(null);
+            return;
+          }
+          if (pdfErr instanceof PDFEmptyTextError || pdfErr?.name === 'PDFEmptyTextError') {
+            setFileError(pdfErr.message);
+            return;
+          }
+          throw pdfErr;
+        }
+      } else if (lowerName.endsWith('.csv')) {
         txs = await parseCSVFile(file, selectedAccountId, targetAccount.type, categoryMappings, autoRules);
       } else if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls')) {
         txs = await parseExcelFile(file, selectedAccountId, targetAccount.type, categoryMappings, autoRules);
@@ -159,6 +191,48 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       console.error(err);
     } finally {
       inputEl.value = '';
+      setIsProcessing(false);
+    }
+  };
+
+  const handleUnlockPdf = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingPdfFile || !selectedAccountId || !targetAccount || isProcessing) return;
+    if (!pdfPassword.trim()) {
+      setPdfPasswordError('Ingresa la contraseña del PDF (ej. tu RUT sin puntos ni guión).');
+      return;
+    }
+
+    setIsProcessing(true);
+    setPdfPasswordError(null);
+    setFileError(null);
+
+    try {
+      const { parsePDFFile } = await import('../utils/pdfParser');
+      const txs = await parsePDFFile(
+        pendingPdfFile,
+        selectedAccountId,
+        targetAccount.type,
+        targetAccount.bank,
+        categoryMappings,
+        autoRules,
+        pdfPassword.trim()
+      );
+      setPendingPdfFile(null);
+      setPdfPassword('');
+      processIncomingTransactions(txs, selectedAccountId, targetAccount.closingDay);
+    } catch (pdfErr: any) {
+      if (pdfErr?.name === 'PDFPasswordRequiredError') {
+        setPdfPasswordError(pdfErr.message);
+      } else if (pdfErr?.name === 'PDFEmptyTextError') {
+        setPendingPdfFile(null);
+        setPdfPassword('');
+        setFileError(pdfErr.message);
+      } else {
+        setPdfPasswordError('No se pudo leer el PDF. Verifica la contraseña o intenta nuevamente.');
+        console.error(pdfErr);
+      }
+    } finally {
       setIsProcessing(false);
     }
   };
@@ -396,7 +470,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             }`}
           >
             <FileSpreadsheet className="w-4 h-4" />
-            <span>Subir Archivo (CSV / Excel)</span>
+            <span>Subir Archivo (PDF / Excel / CSV)</span>
           </button>
           <button
             onClick={() => setActiveTab('text')}
@@ -414,6 +488,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         {/* Tab Content */}
         <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 scrollbar-thin scrollbar-thumb-slate-800">
           {activeTab === 'file' ? (
+            <div className="space-y-3">
             <div
               className={`border-2 border-dashed rounded-2xl p-8 text-center transition relative group ${
                 hasAccounts
@@ -423,7 +498,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             >
               <input
                 type="file"
-                accept=".csv, .xlsx, .xls, .txt"
+                accept=".pdf, .csv, .xlsx, .xls, .txt"
                 disabled={!hasAccounts || isProcessing}
                 onChange={handleFileUpload}
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
@@ -432,10 +507,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 <Upload className="w-6 h-6 text-[#00FFCC]" />
               </div>
               <p className="text-xs font-headline font-bold text-white">
-                Arrastra tu cartola aquí o haz clic para examinar computador
+                Arrastra tu cartola aquí o haz clic para examinar tu equipo o celular
               </p>
               <p className="text-[11px] text-[#A098B0] mt-1 font-sans">
-                Soporta CSV de bancos chilenos, planillas Excel (.xlsx, .xls) o texto simple (.txt) · Máx. 5 MB
+                Soporta PDF bancario (incluso con clave), CSV, Excel (.xlsx, .xls) o texto (.txt) · Máx. 5 MB
               </p>
               {fileError && (
                 <div
@@ -456,6 +531,67 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   📄 {fileName}
                 </p>
               )}
+            </div>
+
+            {/* Inline Password Prompt for Protected Bank PDFs (Issue #81) */}
+            {pendingPdfFile && (
+              <form
+                onSubmit={handleUnlockPdf}
+                className="bg-[#141422] border border-[#FFE04A]/40 rounded-2xl p-4 space-y-3 animate-in fade-in duration-150"
+              >
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-xl bg-[#FFE04A]/15 border border-[#FFE04A]/35 text-[#FFE04A] shrink-0">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-headline font-bold text-white">
+                      PDF protegido con contraseña
+                    </p>
+                    <p className="text-[11px] text-[#A098B0] mt-0.5">
+                      Ingresa la clave (generalmente tu RUT sin puntos ni guión). Se procesa <b>100% local en tu navegador</b> y nunca se envía a servidores.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="password"
+                    value={pdfPassword}
+                    onChange={(e) => setPdfPassword(e.target.value)}
+                    placeholder="Contraseña del PDF (ej. tu RUT)"
+                    autoFocus
+                    className="flex-1 text-xs font-mono py-2 px-3 bg-[#0A0A12] text-white border border-[#302840] rounded-xl focus:outline-none focus:border-[#FFE04A]"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={isProcessing}
+                      className="flex-1 sm:flex-none px-4 py-2 bg-[#FFE04A] hover:bg-[#ffd61a] disabled:opacity-50 text-black font-headline font-bold text-xs rounded-xl transition whitespace-nowrap"
+                    >
+                      {isProcessing ? 'Leyendo...' : 'Desbloquear PDF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingPdfFile(null);
+                        setPdfPassword('');
+                        setPdfPasswordError(null);
+                        setFileName('');
+                      }}
+                      className="px-3 py-2 bg-[#0E0E18] hover:bg-[#1C1C2E] text-[#A098B0] hover:text-white text-xs font-headline font-semibold rounded-xl border border-[#302840] transition"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+
+                {pdfPasswordError && (
+                  <p role="alert" className="text-xs text-rose-300 font-sans">
+                    {pdfPasswordError}
+                  </p>
+                )}
+              </form>
+            )}
             </div>
           ) : (
             <div className="space-y-3">
