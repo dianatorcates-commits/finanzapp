@@ -48,7 +48,12 @@ export const TelegramModal: React.FC<TelegramModalProps> = ({
   const [prefsFeedback, setPrefsFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const handleTogglePref = async (
-    key: 'notify_enabled' | 'notify_daily_checkin' | 'notify_tc_closing' | 'notify_weekly_summary'
+    key:
+      | 'notify_enabled'
+      | 'notify_daily_checkin'
+      | 'notify_tc_closing'
+      | 'notify_weekly_summary'
+      | 'notify_announcements'
   ) => {
     if (!currentUser?.id || !profile || isSavingPrefs) return;
     const currentVal = profile[key] !== false;
@@ -400,6 +405,24 @@ Fecha: Hoy`;
                       checked={profile?.notify_daily_checkin !== false}
                       disabled={isSavingPrefs || profile?.notify_enabled === false}
                       onChange={() => handleTogglePref('notify_daily_checkin')}
+                      className="w-4 h-4 accent-[#00FFCC] cursor-pointer shrink-0"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-900/40 border border-slate-800 cursor-pointer hover:border-slate-700">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-200">
+                        📢 Novedades y comunicados
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Mejoras nuevas de FinanzApp y mensajes especiales (Navidad, Año Nuevo).
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={profile?.notify_announcements !== false}
+                      disabled={isSavingPrefs || profile?.notify_enabled === false}
+                      onChange={() => handleTogglePref('notify_announcements')}
                       className="w-4 h-4 accent-[#00FFCC] cursor-pointer shrink-0"
                     />
                   </label>

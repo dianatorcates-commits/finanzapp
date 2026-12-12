@@ -11,6 +11,7 @@ import {
   AutoCategoryRule,
   CategoryBudget,
   TelegramProfile,
+  AppAnnouncement,
   SavingsGoal,
   Credit,
   DashboardConfig,
@@ -66,7 +67,9 @@ import {
   deleteGoalContribution,
   fetchLatestLegalConsent,
   recordLegalConsent,
-  deleteUserAccountCompletely
+  deleteUserAccountCompletely,
+  fetchUnreadAnnouncements,
+  markAnnouncementAsRead
 } from './services/supabaseService';
 import { calculateTransactionPeriod } from './utils/dateUtils';
 import { Sidebar } from './components/Sidebar';
@@ -93,6 +96,7 @@ import { BottomNavBar } from './components/BottomNavBar';
 import { DuplicateAlertBanner } from './components/DuplicateAlertBanner';
 import { WakingMascotWidget } from './components/WakingMascotWidget';
 import { MobileDashboardView } from './components/MobileDashboardView';
+import { AnnouncementsModal } from './components/AnnouncementsModal';
 import { LegalModal } from './components/LegalModal';
 import { ConsentGateModal } from './components/ConsentGateModal';
 import { AccountPrivacyModal } from './components/AccountPrivacyModal';
@@ -271,7 +275,30 @@ export function App() {
   const [isTelegramModalOpen, setIsTelegramModalOpen] = useState(false);
   const [isBillingModalOpen, setIsBillingModalOpen] = useState(false);
   const [telegramProfile, setTelegramProfile] = useState<TelegramProfile | null>(null);
+  const [unreadAnnouncements, setUnreadAnnouncements] = useState<AppAnnouncement[]>([]);
   const [selectedPurchaseForPayment, setSelectedPurchaseForPayment] = useState<ComputedTransaction | null>(null);
+
+  // Cargar comunicados / novedades no leídos por el usuario (Issue #83)
+  useEffect(() => {
+    if (!currentUser?.id) {
+      setUnreadAnnouncements([]);
+      return;
+    }
+    let cancelled = false;
+    fetchUnreadAnnouncements(currentUser.id).then((items) => {
+      if (!cancelled) setUnreadAnnouncements(items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id]);
+
+  const handleDismissAnnouncement = async (announcementId: string) => {
+    setUnreadAnnouncements((prev) => prev.filter((a) => a.id !== announcementId));
+    if (currentUser?.id) {
+      await markAnnouncementAsRead(currentUser.id, announcementId);
+    }
+  };
   const [payBillingCard, setPayBillingCard] = useState<Account | null>(null);
   const [payBillingPeriod, setPayBillingPeriod] = useState<string | undefined>(undefined);
   const [accountViewTriggerCreate, setAccountViewTriggerCreate] = useState(false);
@@ -2560,6 +2587,14 @@ export function App() {
           accounts={accounts}
           onClose={() => setIsTelegramModalOpen(false)}
           onProfileUpdated={(prof) => setTelegramProfile(prof)}
+        />
+      )}
+
+      {/* In-App Announcements / Release Notes Modal (Issue #83) */}
+      {currentUser && unreadAnnouncements.length > 0 && (
+        <AnnouncementsModal
+          announcements={unreadAnnouncements}
+          onDismiss={handleDismissAnnouncement}
         />
       )}
 

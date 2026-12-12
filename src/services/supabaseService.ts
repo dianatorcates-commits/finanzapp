@@ -1,5 +1,5 @@
 import { supabase } from '../utils/supabaseClient';
-import { Account, Transaction, CategoryMapping, AutoCategoryRule, CategoryBudget, PaymentAllocation, TelegramProfile, SavingsGoal, Credit, DashboardConfig, CreditCardBillingRecord, SavingsGoalContribution, LegalConsentRecord, LegalConsentSource } from '../types';
+import { Account, Transaction, CategoryMapping, AutoCategoryRule, CategoryBudget, PaymentAllocation, TelegramProfile, AppAnnouncement, SavingsGoal, Credit, DashboardConfig, CreditCardBillingRecord, SavingsGoalContribution, LegalConsentRecord, LegalConsentSource } from '../types';
 
 export interface SignupLegalMetadata {
   terms_version: string;
@@ -1170,6 +1170,7 @@ export interface TelegramNotificationPrefs {
   notify_daily_checkin: boolean;
   notify_tc_closing: boolean;
   notify_weekly_summary: boolean;
+  notify_announcements: boolean;
 }
 
 export async function updateTelegramNotificationPrefs(
@@ -1186,6 +1187,68 @@ export async function updateTelegramNotificationPrefs(
     throw error;
   }
   return true;
+}
+
+// ==========================================
+// 3.5. APP ANNOUNCEMENTS & READ TRACKING (Issue #83)
+// ==========================================
+
+export async function fetchUnreadAnnouncements(userId: string): Promise<AppAnnouncement[]> {
+  try {
+    const nowIso = new Date().toISOString();
+    const [{ data: activeAnnouncements, error: annErr }, { data: reads, error: readErr }] =
+      await Promise.all([
+        supabase
+          .from('app_announcements')
+          .select('*')
+          .eq('is_active', true)
+          .eq('show_in_app', true)
+          .lte('scheduled_for', nowIso)
+          .order('scheduled_for', { ascending: false }),
+        supabase
+          .from('announcement_reads')
+          .select('announcement_id')
+          .eq('user_id', userId)
+      ]);
+
+    if (annErr) {
+      console.warn('No se pudieron cargar comunicados activos:', annErr.message);
+      return [];
+    }
+
+    const readIds = new Set<string>(
+      readErr ? [] : (reads || []).map((r: any) => String(r.announcement_id))
+    );
+
+    return ((activeAnnouncements || []) as AppAnnouncement[]).filter((a) => !readIds.has(a.id));
+  } catch (err) {
+    console.warn('Error inesperado cargando comunicados:', err);
+    return [];
+  }
+}
+
+export async function markAnnouncementAsRead(
+  userId: string,
+  announcementId: string
+): Promise<boolean> {
+  try {
+    const { error } = await supabase.from('announcement_reads').upsert(
+      {
+        user_id: userId,
+        announcement_id: announcementId,
+        seen_at: new Date().toISOString()
+      },
+      { onConflict: 'user_id,announcement_id' }
+    );
+    if (error) {
+      console.warn('Error registrando lectura de comunicado:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('Error inesperado registrando lectura de comunicado:', err);
+    return false;
+  }
 }
 
 // ==========================================
