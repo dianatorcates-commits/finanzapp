@@ -358,7 +358,7 @@ Fecha: Hoy`;
                   <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-900/40 border border-slate-800 cursor-pointer hover:border-slate-700">
                     <div>
                       <p className="text-xs font-semibold text-slate-200">
-                        💳 Recordatorio de corte y pago de TC
+                        💳 Recordatorio de corte y pago de TC (16:00 hrs)
                       </p>
                       <p className="text-[11px] text-slate-400">
                         Avisa 2 días antes del corte o vencimiento cuánto llevas facturado en cada tarjeta.
@@ -376,7 +376,7 @@ Fecha: Hoy`;
                   <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-900/40 border border-slate-800 cursor-pointer hover:border-slate-700">
                     <div>
                       <p className="text-xs font-semibold text-slate-200">
-                        📊 Resumen semanal (domingos)
+                        📊 Resumen semanal (domingos 16:00 hrs)
                       </p>
                       <p className="text-[11px] text-slate-400">
                         Total gastado en la semana, categorías cerca del tope (≥ 80%) y días Cero Gasto.
@@ -394,7 +394,7 @@ Fecha: Hoy`;
                   <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-900/40 border border-slate-800 cursor-pointer hover:border-slate-700">
                     <div>
                       <p className="text-xs font-semibold text-slate-200">
-                        🌙 Check-in diario (21:00 hrs)
+                        🌙 Check-in diario (20:00 hrs)
                       </p>
                       <p className="text-[11px] text-slate-400">
                         Solo si no registraste gastos ese día (botones &quot;No gasté hoy&quot; / &quot;Registraré luego&quot;).

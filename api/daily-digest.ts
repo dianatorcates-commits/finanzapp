@@ -1,0 +1,340 @@
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { createClient } from '@supabase/supabase-js';
+import crypto from 'crypto';
+
+// ============================================================
+// DAILY DIGEST CRON — 4:00 PM CHILE (0 19 * * * UTC) (ISSUE #84)
+// Evaluates TC closing/due alerts (2 days before) & Sunday Weekly Summary.
+// Consolidates both into a single Telegram message when both apply.
+// ============================================================
+
+const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
+const CRON_SECRET = process.env.CRON_SECRET;
+const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+function isValidSecret(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function getSupabaseAdmin() {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+    throw new Error('Variables SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY faltantes.');
+  }
+  return createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+}
+
+function getChileCurrentDate(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Santiago',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function getChileDateWithOffset(isoToday: string, daysOffset: number): string {
+  const [y, m, d] = isoToday.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + daysOffset));
+  return dt.toISOString().slice(0, 10);
+}
+
+function getChileDayOfWeek(isoToday: string): number {
+  const [y, m, d] = isoToday.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0 = Sunday
+}
+
+function formatDateDMY(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function formatCLP(amount: number): string {
+  return '$' + new Intl.NumberFormat('es-CL').format(Math.round(amount));
+}
+
+function daysUntilDayOfMonth(isoToday: string, targetDayOfMonth: number): number {
+  const [y, m, d] = isoToday.split('-').map(Number);
+  const todayUtc = Date.UTC(y, m - 1, d);
+
+  const daysInThisMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const clampedThisMonth = Math.min(targetDayOfMonth, daysInThisMonth);
+
+  let targetUtc = Date.UTC(y, m - 1, clampedThisMonth);
+  if (targetUtc < todayUtc) {
+    const daysInNextMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    const clampedNextMonth = Math.min(targetDayOfMonth, daysInNextMonth);
+    targetUtc = Date.UTC(y, m, clampedNextMonth);
+  }
+
+  return Math.round((targetUtc - todayUtc) / (1000 * 60 * 60 * 24));
+}
+
+function isNonExpenseTransaction(tx: any): boolean {
+  const type = String(tx.transaction_type || '').toLowerCase();
+  return type === 'pago_tc' || type === 'ingreso_venta' || type === 'transferencia' || Number(tx.amount) < 0;
+}
+
+async function sendTelegram(chatId: number | string, text: string): Promise<boolean> {
+  if (!TELEGRAM_BOT_TOKEN) {
+    console.error('[daily-digest] TELEGRAM_BOT_TOKEN no configurado.');
+    return false;
+  }
+
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        parse_mode: 'Markdown',
+      }),
+    });
+    if (!res.ok) {
+      const errBody = await res.text();
+      console.warn(`[daily-digest] Error enviando mensaje a chat ${chatId}:`, errBody);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error(`[daily-digest] Error de red enviando a chat ${chatId}:`, err);
+    return false;
+  }
+}
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method Not Allowed' });
+  }
+
+  if (CRON_SECRET) {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token || !isValidSecret(token, CRON_SECRET)) {
+      console.warn('[SECURITY][daily-digest] Unauthorized cron invocation blocked.');
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+  } else {
+    console.warn('[SECURITY][daily-digest] CRON_SECRET no está configurado.');
+  }
+
+  try {
+    const supabaseAdmin = getSupabaseAdmin();
+    const todayChile = getChileCurrentDate();
+    const currentMonth = todayChile.slice(0, 7);
+    const weekStartChile = getChileDateWithOffset(todayChile, -6);
+    const isSunday = getChileDayOfWeek(todayChile) === 0;
+
+    const { data: profiles, error: profErr } = await supabaseAdmin
+      .from('telegram_profiles')
+      .select('*')
+      .not('telegram_chat_id', 'is', null);
+
+    if (profErr) {
+      console.error('[daily-digest] Error consultando telegram_profiles:', profErr);
+      return res.status(500).json({ ok: false, error: profErr.message });
+    }
+
+    const linkedProfiles = (profiles || []).filter((p) => p.user_id && p.telegram_chat_id);
+    if (linkedProfiles.length === 0) {
+      return res.status(200).json({
+        ok: true,
+        date: todayChile,
+        isSunday,
+        checkedUsers: 0,
+        tcOnlySent: 0,
+        weeklyOnlySent: 0,
+        consolidatedSent: 0,
+      });
+    }
+
+    const userIds = Array.from(new Set(linkedProfiles.map((p) => p.user_id)));
+
+    const [txRes, checkinRes, accRes, budgetRes] = await Promise.all([
+      supabaseAdmin
+        .from('transactions')
+        .select('user_id, account_id, date, period, amount, transaction_type, category, subcategory')
+        .in('user_id', userIds)
+        .gte('date', getChileDateWithOffset(todayChile, -35)),
+      supabaseAdmin
+        .from('daily_checkins')
+        .select('user_id, checkin_date, status')
+        .in('user_id', userIds)
+        .gte('checkin_date', weekStartChile),
+      supabaseAdmin
+        .from('accounts')
+        .select('id, user_id, name, bank, type, closing_day, due_day')
+        .in('user_id', userIds)
+        .eq('type', 'credit_card'),
+      supabaseAdmin
+        .from('category_budgets')
+        .select('user_id, category_name, monthly_limit, categories, subcategories')
+        .in('user_id', userIds),
+    ]);
+
+    const recentTxs = txRes.data || [];
+    const recentCheckins = checkinRes.error ? [] : checkinRes.data || [];
+    const creditCards = accRes.data || [];
+    const userBudgets = budgetRes.data || [];
+
+    let tcOnlySent = 0;
+    let weeklyOnlySent = 0;
+    let consolidatedSent = 0;
+
+    for (const profile of linkedProfiles) {
+      if (profile.notify_enabled === false) continue;
+
+      const uid: string = profile.user_id;
+      const chatId = profile.telegram_chat_id;
+      const userTxs = recentTxs.filter((t) => t.user_id === uid);
+      const userCheckins = recentCheckins.filter((c) => c.user_id === uid);
+
+      // 1. Evaluar alertas de TC (2 días antes del corte o vencimiento)
+      const upcomingTcAlerts: string[] = [];
+      if (profile.notify_tc_closing !== false) {
+        const myCards = creditCards.filter((c) => c.user_id === uid);
+        for (const card of myCards) {
+          const cardPeriodSpent = userTxs
+            .filter(
+              (t) =>
+                t.account_id === card.id &&
+                (t.period === currentMonth || (!t.period && String(t.date || '').startsWith(currentMonth))) &&
+                !isNonExpenseTransaction(t)
+            )
+            .reduce((sum, t) => sum + Math.abs(Number(t.amount) || 0), 0);
+
+          if (card.closing_day && daysUntilDayOfMonth(todayChile, Number(card.closing_day)) === 2) {
+            upcomingTcAlerts.push(
+              `• 💳 *${card.name}* — Corte en *2 días* (día ${card.closing_day})\n` +
+              `  ↳ Facturado estimado del ciclo: *${formatCLP(cardPeriodSpent)}*`
+            );
+          }
+
+          if (card.due_day && daysUntilDayOfMonth(todayChile, Number(card.due_day)) === 2) {
+            upcomingTcAlerts.push(
+              `• ⏰ *${card.name}* — Vencimiento de pago en *2 días* (día ${card.due_day})\n` +
+              `  ↳ Ciclo actual: *${formatCLP(cardPeriodSpent)}*`
+            );
+          }
+        }
+      }
+
+      // 2. Evaluar Resumen Semanal (solo los domingos)
+      const shouldSendWeekly = isSunday && profile.notify_weekly_summary !== false;
+      const shouldSendTc = upcomingTcAlerts.length > 0;
+
+      if (!shouldSendWeekly && !shouldSendTc) {
+        continue;
+      }
+
+      // Construir bloque semanal si aplica
+      let weeklyBody = '';
+      if (shouldSendWeekly) {
+        const weekExpenses = userTxs.filter(
+          (t) => t.date >= weekStartChile && t.date <= todayChile && !isNonExpenseTransaction(t)
+        );
+        const weekTotal = weekExpenses.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0);
+        const noSpendDays = userCheckins.filter((c) => c.status === 'no_spend').length;
+
+        const monthExpenses = userTxs.filter(
+          (t) =>
+            (t.period === currentMonth || (!t.period && String(t.date || '').startsWith(currentMonth))) &&
+            !isNonExpenseTransaction(t)
+        );
+        const myBudgets = userBudgets.filter((b) => b.user_id === uid && Number(b.monthly_limit) > 0);
+        const budgetAlerts: string[] = [];
+
+        for (const b of myBudgets) {
+          const cats: string[] = Array.isArray(b.categories) ? b.categories : [];
+          const subs: string[] = Array.isArray(b.subcategories) ? b.subcategories : [];
+          const bName = String(b.category_name || '').toLowerCase();
+
+          const spentInBudget = monthExpenses
+            .filter((t) => {
+              const tCat = String(t.category || '');
+              const tSub = String(t.subcategory || '');
+              if (cats.length > 0 || subs.length > 0) {
+                return cats.includes(tCat) || subs.includes(tSub);
+              }
+              return tCat.toLowerCase() === bName || tSub.toLowerCase() === bName;
+            })
+            .reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0);
+
+          const pct = Math.round((spentInBudget / Number(b.monthly_limit)) * 100);
+          if (pct >= 80) {
+            const icon = pct >= 100 ? '🔴' : '🟡';
+            budgetAlerts.push(
+              `${icon} *${b.category_name}:* ${pct}% (${formatCLP(spentInBudget)} / ${formatCLP(Number(b.monthly_limit))})`
+            );
+          }
+        }
+
+        const budgetSection =
+          budgetAlerts.length > 0
+            ? `\n⚠️ *Categorías cerca o sobre el tope:*\n${budgetAlerts.join('\n')}`
+            : `\n✅ *Presupuestos:* Todas tus categorías van bajo el 80%.`;
+
+        weeklyBody =
+          `💸 *Gasto de la semana:* ${formatCLP(weekTotal)} (${weekExpenses.length} mov.)\n` +
+          `🌿 *Días "Cero Gasto":* ${noSpendDays} día(s)\n` +
+          `${budgetSection}`;
+      }
+
+      // 3. Enviar según combinación (Consolidado / Solo Semanal / Solo TC)
+      if (shouldSendWeekly && shouldSendTc) {
+        const msg =
+          `📊 *Resumen Semanal & Alertas TC*\n` +
+          `_(${formatDateDMY(weekStartChile)} al ${formatDateDMY(todayChile)})_\n` +
+          `━━━━━━━━━━━━━━━━━━\n` +
+          `${weeklyBody}\n\n` +
+          `📅 *Recordatorio de Tarjetas de Crédito:*\n` +
+          `${upcomingTcAlerts.join('\n\n')}\n\n` +
+          `💡 _Revisa el detalle completo en FinanzApp Web._`;
+
+        const ok = await sendTelegram(chatId, msg);
+        if (ok) consolidatedSent += 1;
+      } else if (shouldSendWeekly) {
+        const msg =
+          `📊 *Resumen Semanal de FinanzApp*\n` +
+          `_(${formatDateDMY(weekStartChile)} al ${formatDateDMY(todayChile)})_\n` +
+          `━━━━━━━━━━━━━━━━━━\n` +
+          `${weeklyBody}`;
+
+        const ok = await sendTelegram(chatId, msg);
+        if (ok) weeklyOnlySent += 1;
+      } else if (shouldSendTc) {
+        const msg =
+          `📅 *Recordatorio de Tarjetas de Crédito*\n` +
+          `━━━━━━━━━━━━━━━━━━\n` +
+          `${upcomingTcAlerts.join('\n\n')}\n\n` +
+          `💡 _Revisa el detalle completo en FinanzApp Web._`;
+
+        const ok = await sendTelegram(chatId, msg);
+        if (ok) tcOnlySent += 1;
+      }
+    }
+
+    return res.status(200).json({
+      ok: true,
+      date: todayChile,
+      isSunday,
+      checkedUsers: linkedProfiles.length,
+      tcOnlySent,
+      weeklyOnlySent,
+      consolidatedSent,
+    });
+  } catch (err: any) {
+    console.error('[daily-digest] Error no controlado:', err);
+    return res.status(500).json({ ok: false, error: err?.message || 'Error interno' });
+  }
+}
